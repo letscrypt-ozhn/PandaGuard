@@ -1,0 +1,1222 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PandaGuard – Homelab Live Firewall &amp; Traffic Monitor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        pgBase: '#03070b',
+                        pgAllow: '#00f5a0',
+                        pgCyan: '#00d9f5',
+                        pgBlock: '#ff2a6d',
+                        pgAmber: '#ffb800',
+                    },
+                },
+            },
+        };
+    </script>
+    <style>
+        /* Strict viewport lock so nothing ever pushes the layout down */
+        html, body {
+            height: 100dvh;
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #03070b;
+            color: #e6f4f1;
+            font-family: 'Inter', system-ui, sans-serif;
+        }
+
+        /* Full-screen slow Matrix rain canvas visible behind all translucent panels */
+        #matrixCanvas {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 0;
+            pointer-events: none;
+            opacity: 0.52;
+        }
+
+        /* Semi-transparent dark glassmorphic panels so Matrix rain shines through */
+        .pg-glass {
+            background: rgba(6, 12, 18, 0.70);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border: 1px solid rgba(0, 245, 160, 0.16);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+            min-height: 0;
+        }
+
+        .pg-glass-crimson {
+            border-color: rgba(255, 42, 109, 0.28);
+        }
+
+        .pg-glass-amber {
+            border-color: rgba(255, 184, 0, 0.26);
+        }
+
+        /* App shell grid locked to 100dvh */
+        .app-shell {
+            position: relative;
+            z-index: 10;
+            height: 100dvh;
+            width: 100%;
+            max-width: 1800px;
+            margin: 0 auto;
+            padding: 10px 14px;
+            display: grid;
+            grid-template-rows: auto auto minmax(0, 1fr) auto;
+            gap: 10px;
+            overflow: hidden;
+        }
+
+        /* Main split workspace: Flow Canvas (left ~1.7fr) & Log Inspector (right fixed/flex) */
+        .workspace-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.7fr) minmax(320px, 380px);
+            gap: 12px;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        @media (max-width: 1024px) {
+            .workspace-grid {
+                grid-template-columns: 1fr;
+                grid-template-rows: minmax(280px, 1.3fr) minmax(180px, 1fr);
+            }
+        }
+
+        /* Flow Panel strictly bounded */
+        .flow-panel {
+            display: grid;
+            grid-template-rows: auto minmax(0, 1fr) auto;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        #flowContainer {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        /* Central vertical firewall wall centered cleanly inside the flow canvas */
+        .firewall-wall-overlay {
+            position: absolute;
+            left: 50%;
+            top: 14px;
+            bottom: 14px;
+            transform: translateX(-50%);
+            width: 64px;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: space-between;
+            z-index: 5;
+        }
+
+        .firewall-wall-cap {
+            width: 30px;
+            height: 7px;
+            border-radius: 9999px;
+            background: rgba(0, 217, 245, 0.25);
+            border: 1px solid rgba(0, 245, 160, 0.85);
+            box-shadow: 0 0 12px rgba(0, 245, 160, 0.65), 0 0 24px rgba(0, 217, 245, 0.35);
+            flex-shrink: 0;
+        }
+
+        @keyframes fwScan {
+            0% { background-position: 0% 0%; }
+            100% { background-position: 0% 200%; }
+        }
+
+        @keyframes fwAura {
+            0%, 100% { opacity: 0.55; transform: scaleX(1); }
+            50% { opacity: 0.9; transform: scaleX(1.18); }
+        }
+
+        .firewall-wall-core {
+            position: relative;
+            width: 14px;
+            flex: 1 1 auto;
+            margin: 5px 0;
+            border-radius: 9999px;
+            overflow: hidden;
+            background: linear-gradient(
+                180deg,
+                rgba(0, 217, 245, 0.14) 0%,
+                rgba(0, 245, 160, 0.42) 35%,
+                rgba(255, 255, 255, 0.65) 50%,
+                rgba(0, 245, 160, 0.42) 65%,
+                rgba(0, 217, 245, 0.14) 100%
+            );
+            background-size: 100% 200%;
+            animation: fwScan 2.4s linear infinite;
+            border: 1.5px solid rgba(0, 245, 160, 0.88);
+            box-shadow:
+                0 0 14px rgba(0, 245, 160, 0.55),
+                0 0 32px rgba(0, 217, 245, 0.32),
+                inset 0 0 10px rgba(255, 255, 255, 0.45);
+            transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, width 0.14s ease;
+        }
+
+        .firewall-wall-core::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: repeating-linear-gradient(
+                -45deg,
+                rgba(255, 255, 255, 0.22) 0px,
+                rgba(255, 255, 255, 0.22) 3px,
+                transparent 3px,
+                transparent 10px
+            );
+            opacity: 0.6;
+        }
+
+        .firewall-wall-core::after {
+            content: '';
+            position: absolute;
+            inset: 0 -10px;
+            background: radial-gradient(circle at center, rgba(0, 245, 160, 0.35), transparent 70%);
+            animation: fwAura 2.2s ease-in-out infinite;
+            pointer-events: none;
+        }
+
+        .firewall-wall-core.threat-hit {
+            width: 18px;
+            border-color: #ff2a6d;
+            background: linear-gradient(
+                180deg,
+                rgba(255, 42, 109, 0.35) 0%,
+                rgba(255, 110, 150, 0.85) 50%,
+                rgba(255, 42, 109, 0.35) 100%
+            );
+            box-shadow:
+                0 0 24px rgba(255, 42, 109, 0.95),
+                0 0 48px rgba(255, 42, 109, 0.55),
+                inset 0 0 12px rgba(255, 255, 255, 0.7);
+        }
+
+        .firewall-wall-badge {
+            padding: 2px 8px;
+            border-radius: 9999px;
+            background: rgba(3, 7, 11, 0.92);
+            border: 1px solid rgba(0, 245, 160, 0.65);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: 0.14em;
+            color: #00f5a0;
+            white-space: nowrap;
+            box-shadow: 0 0 12px rgba(0, 245, 160, 0.35);
+            margin-bottom: 4px;
+        }
+
+        /* Log Panel with independent scroll */
+        .log-panel {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        #logList {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+        }
+
+        /* Custom sleek scrollbar */
+        .custom-scroll::-webkit-scrollbar {
+            width: 6px;
+        }
+        .custom-scroll::-webkit-scrollbar-track {
+            background: rgba(3, 7, 11, 0.35);
+        }
+        .custom-scroll::-webkit-scrollbar-thumb {
+            background: rgba(0, 245, 160, 0.28);
+            border-radius: 9999px;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb:hover {
+            background: rgba(0, 245, 160, 0.55);
+        }
+
+        /* Subtle glow text helpers */
+        .glow-emerald {
+            text-shadow: 0 0 12px rgba(0, 245, 160, 0.45);
+        }
+        .glow-crimson {
+            text-shadow: 0 0 12px rgba(255, 42, 109, 0.45);
+        }
+        .glow-amber {
+            text-shadow: 0 0 12px rgba(255, 184, 0, 0.45);
+        }
+    </style>
+</head>
+<body>
+    <!-- Full-screen slowly falling Japanese Katakana Matrix rain -->
+    <canvas id="matrixCanvas"></canvas>
+
+    <!-- Main locked 100dvh application shell -->
+    <div class="app-shell">
+
+        <!-- 1. HEADER & BRANDING -->
+        <header class="pg-glass rounded-2xl px-4 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <!-- Brand Emblem + Cute Panda SVG -->
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500/20 to-cyan-500/15 border border-emerald-400/40 flex items-center justify-center shrink-0 shadow-[0_0_16px_rgba(0,245,160,0.22)]">
+                    <svg viewBox="0 0 64 64" class="w-9 h-9" aria-label="PandaGuard Logo">
+                        <!-- Outer Shield -->
+                        <path d="M32 4 L56 13 V31 C56 45 45.5 55.5 32 60 C18.5 55.5 8 45 8 31 V13 Z"
+                              fill="rgba(3,7,11,0.9)" stroke="#00f5a0" stroke-width="2.5" />
+                        <!-- Panda Ears -->
+                        <circle cx="21" cy="21" r="6.2" fill="#09131c" stroke="#e6f4f1" stroke-width="1.2" />
+                        <circle cx="43" cy="21" r="6.2" fill="#09131c" stroke="#e6f4f1" stroke-width="1.2" />
+                        <!-- Panda Head -->
+                        <ellipse cx="32" cy="34" rx="15" ry="13.5" fill="#f1faf8" />
+                        <!-- Eye Patches -->
+                        <ellipse cx="25.5" cy="33" rx="4.2" ry="5" transform="rotate(-12 25.5 33)" fill="#0a1620" />
+                        <ellipse cx="38.5" cy="33" rx="4.2" ry="5" transform="rotate(12 38.5 33)" fill="#0a1620" />
+                        <!-- Glowing Eyes -->
+                        <circle cx="26" cy="32.2" r="1.7" fill="#00f5a0" />
+                        <circle cx="38" cy="32.2" r="1.7" fill="#00f5a0" />
+                        <circle cx="26.6" cy="31.5" r="0.6" fill="#ffffff" />
+                        <circle cx="38.6" cy="31.5" r="0.6" fill="#ffffff" />
+                        <!-- Nose & Smile -->
+                        <ellipse cx="32" cy="38.2" rx="2.7" ry="1.8" fill="#0a1620" />
+                        <path d="M29 41.2 Q32 43.8 35 41.2" fill="none" stroke="#0a1620" stroke-width="1.6" stroke-linecap="round" />
+                        <!-- Cute Cheeks -->
+                        <ellipse cx="22" cy="38.5" rx="2.2" ry="1.2" fill="#ff2a6d" opacity="0.35" />
+                        <ellipse cx="42" cy="38.5" rx="2.2" ry="1.2" fill="#ff2a6d" opacity="0.35" />
+                    </svg>
+                </div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                        <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-white">PandaGuard</h1>
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-400/15 text-[#00f5a0] border border-[#00f5a0]/35">
+                            v1.0.0 &bull; HOMELAB
+                        </span>
+                    </div>
+                    <p class="text-[11px] text-slate-300/80 hidden sm:block truncate">
+                        Live Firewall &amp; Inline Threat Interception Monitor
+                    </p>
+                </div>
+            </div>
+
+            <!-- Filter Pills, Dropdowns & Action Buttons -->
+            <div class="flex flex-wrap items-center gap-2">
+                <!-- Interface Filter Pills -->
+                <div class="flex items-center gap-1 bg-black/35 p-1 rounded-xl border border-slate-700/60" id="ifaceFilterGroup">
+                    <button data-iface="ALL" class="iface-pill px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#00f5a0]/20 text-[#00f5a0] border border-[#00f5a0]/45 transition">All</button>
+                    <button data-iface="WAN" class="iface-pill px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 border border-transparent hover:text-white transition">WAN</button>
+                    <button data-iface="LAN" class="iface-pill px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 border border-transparent hover:text-white transition">LAN</button>
+                    <button data-iface="IOT" class="iface-pill px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 border border-transparent hover:text-white transition">IoT VLAN</button>
+                </div>
+
+                <!-- Port Dropdown -->
+                <select id="portFilter" class="bg-[#060c12]/90 text-slate-200 border border-slate-700/70 rounded-xl px-2.5 py-1.5 font-mono text-[11px] focus:outline-none focus:border-[#00f5a0]">
+                    <option value="ALL">Port: All</option>
+                    <option value="443">443 (HTTPS)</option>
+                    <option value="53">53 (DNS)</option>
+                    <option value="445">445 (SMB)</option>
+                    <option value="22">22 (SSH)</option>
+                    <option value="3389">3389 (RDP)</option>
+                </select>
+
+                <!-- Protocol Dropdown -->
+                <select id="protoFilter" class="bg-[#060c12]/90 text-slate-200 border border-slate-700/70 rounded-xl px-2.5 py-1.5 font-mono text-[11px] focus:outline-none focus:border-[#00f5a0]">
+                    <option value="ALL">Proto: All</option>
+                    <option value="TCP">TCP</option>
+                    <option value="UDP">UDP</option>
+                </select>
+
+                <!-- LIVE / PAUSED Toggle -->
+                <button id="liveToggleBtn" type="button"
+                    class="px-3 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-2 bg-[#00f5a0]/15 text-[#00f5a0] border-[#00f5a0]/45 hover:bg-[#00f5a0]/25">
+                    <span id="liveDot" class="w-2 h-2 rounded-full bg-[#00f5a0] animate-pulse shadow-[0_0_8px_#00f5a0]"></span>
+                    <span id="liveText">LIVE</span>
+                </button>
+
+                <!-- Trigger Attack Spike Button -->
+                <button id="spikeBtn" type="button"
+                    class="px-3 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 bg-[#ff2a6d]/20 text-[#ff8fb1] border-[#ff2a6d]/55 hover:bg-[#ff2a6d]/30 hover:text-white active:scale-[0.97] shadow-[0_0_14px_rgba(255,42,109,0.22)]">
+                    <svg viewBox="0 0 20 20" class="w-3.5 h-3.5 fill-current" aria-hidden="true">
+                        <path d="M11.3 1.046A1 1 0 0112 2v5h4a1 1 0 01.82 1.573l-7 10A1 1 0 018 18v-5H4a1 1 0 01-.82-1.573l7-10a1 1 0 011.12-.38z" />
+                    </svg>
+                    <span>Trigger Attack Spike</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- 2. COMPACT TOP KPI CARDS -->
+        <section class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 shrink-0">
+            <!-- Blocked KPI -->
+            <div class="pg-glass pg-glass-crimson rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-[#ff6b98]">Blocked by PandaGuard</p>
+                    <div class="flex items-baseline gap-2 mt-0.5">
+                        <span id="kpiBlocked" class="text-xl sm:text-2xl font-bold font-mono text-white glow-crimson">0</span>
+                        <span id="kpiBlockedRate" class="text-[11px] font-mono text-[#ff2a6d]">+0/min</span>
+                    </div>
+                </div>
+                <canvas id="sparkBlocked" class="w-28 h-10 shrink-0"></canvas>
+            </div>
+
+            <!-- Allowed KPI -->
+            <div class="pg-glass rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-[#00f5a0]">Allowed Traffic</p>
+                    <div class="flex items-baseline gap-2 mt-0.5">
+                        <span id="kpiAllowed" class="text-xl sm:text-2xl font-bold font-mono text-white glow-emerald">0</span>
+                        <span id="kpiAllowedRate" class="text-[11px] font-mono text-[#00d9f5]">+0/min</span>
+                    </div>
+                </div>
+                <canvas id="sparkAllowed" class="w-28 h-10 shrink-0"></canvas>
+            </div>
+
+            <!-- SMB & Local Inspection KPI -->
+            <div class="pg-glass pg-glass-amber rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-[#ffb800]">SMB &amp; Local Inspection</p>
+                    <div class="flex items-baseline gap-2 mt-0.5">
+                        <span id="kpiSmb" class="text-xl sm:text-2xl font-bold font-mono text-white glow-amber">0</span>
+                        <span class="text-[11px] font-mono text-[#ffd059]">Port 445 / LAN</span>
+                    </div>
+                </div>
+                <canvas id="sparkSmb" class="w-28 h-10 shrink-0"></canvas>
+            </div>
+        </section>
+
+        <!-- 3. MAIN SPLIT WORKSPACE -->
+        <main class="workspace-grid">
+            <!-- LEFT: FLOW VISUALIZATION PANEL -->
+            <section class="pg-glass rounded-2xl flow-panel">
+                <div class="px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="font-semibold text-slate-100 truncate">Live Traffic Flow &amp; Inline Shield Inspection</span>
+                        <span id="nodeFilterBadge" class="hidden px-2 py-0.5 rounded-full bg-[#00d9f5]/15 text-[#00d9f5] border border-[#00d9f5]/35 font-mono text-[10px] cursor-pointer hover:bg-[#00d9f5]/25" title="Click to clear node filter"></span>
+                    </div>
+                    <div class="flex items-center gap-3 text-[11px] font-mono text-slate-300 shrink-0">
+                        <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#00f5a0] shadow-[0_0_6px_#00f5a0]"></span>Allowed</span>
+                        <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-[#ff2a6d] shadow-[0_0_6px_#ff2a6d]"></span>Blocked</span>
+                    </div>
+                </div>
+
+                <!-- Strictly bounded canvas container -->
+                <div id="flowContainer">
+                    <canvas id="flowCanvas"></canvas>
+
+                    <!-- Clean vertical Firewall Barrier aligned with top/bottom nodes -->
+                    <div class="firewall-wall-overlay" aria-hidden="true">
+                        <span class="firewall-wall-badge">FIREWALL</span>
+                        <div class="firewall-wall-cap"></div>
+                        <div id="firewallWall" class="firewall-wall-core"></div>
+                        <div class="firewall-wall-cap"></div>
+                    </div>
+                </div>
+
+                <div class="px-4 py-1.5 border-t border-white/10 bg-black/25 text-[11px] font-mono text-slate-300/80 flex items-center justify-between gap-2">
+                    <span>Click any node to isolate traffic</span>
+                    <span id="flowStats">0 pkt/s &bull; 0 intercepted</span>
+                </div>
+            </section>
+
+            <!-- RIGHT: REAL-TIME LOG INSPECTOR (Independently Scrollable, Cap 80) -->
+            <aside class="pg-glass rounded-2xl log-panel">
+                <div class="px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+                    <span class="text-xs font-semibold text-slate-100">Real-Time Log Inspector</span>
+                    <span id="logCounter" class="text-[11px] font-mono text-[#00d9f5]">0 / 80</span>
+                </div>
+                <div id="logList" class="custom-scroll p-2.5 space-y-2"></div>
+            </aside>
+        </main>
+
+        <!-- 4. FOOTER STATUS BAR -->
+        <footer class="pg-glass rounded-xl px-4 py-1.5 text-[11px] font-mono text-slate-300/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <span id="telemetryStatus">Telemetry: Local Simulator (ws://localhost:8000/ws offline) &bull; Mode: Inline Shield</span>
+            <span>Matrix: Katakana Slow Rain &bull; Viewport: 100dvh Locked</span>
+        </footer>
+    </div>
+
+    <script>
+        (() => {
+            // =========================================================
+            // 1. CONSTANTS & SHARED STATE
+            // =========================================================
+            const MAX_LOGS = 80;
+
+            const SOURCES = [
+                { id: 'wan', label: 'WAN Ingress', sub: '185.220.101.4', iface: 'WAN' },
+                { id: 'nas', label: 'NAS Storage', sub: '192.168.10.12', iface: 'LAN' },
+                { id: 'iot', label: 'IoT VLAN', sub: '192.168.40.55', iface: 'IOT' },
+                { id: 'srv', label: 'HomeLab Server', sub: '192.168.20.10', iface: 'LAN' },
+                { id: 'ws', label: 'Workstation', sub: '192.168.1.100', iface: 'LAN' },
+                { id: 'gw', label: 'Gateway / Router', sub: '192.168.1.1', iface: 'WAN' },
+            ];
+
+            const DESTS = [
+                { id: 'cf', label: 'Cloudflare DNS', sub: '1.1.1.1 • 53' },
+                { id: 'gh', label: 'GitHub API', sub: '140.82.113.3 • 443' },
+                { id: 'web', label: 'External HTTPS', sub: '443 • TCP' },
+                { id: 'ha', label: 'Home Assistant', sub: 'Nabu Casa • 443' },
+                { id: 'lan', label: 'Local LAN Target', sub: '192.168.10.50' },
+                { id: 'bkp', label: 'Backup Sink', sub: '192.168.10.99 • 445' },
+            ];
+
+            const THREAT_TAGS = [
+                { tag: 'DROP: Port 445', port: 445, proto: 'TCP', reason: 'SMB Probe Blocked' },
+                { tag: 'REJECT: SSH', port: 22, proto: 'TCP', reason: 'Brute Force Denied' },
+                { tag: 'DENY: RDP 3389', port: 3389, proto: 'TCP', reason: 'RDP Scan Dropped' },
+                { tag: 'DROP: DNS Tunnel', port: 53, proto: 'UDP', reason: 'Anomaly Intercepted' },
+                { tag: 'BLOCK: C2 IP', port: 443, proto: 'TCP', reason: 'Threat Feed Match' },
+            ];
+
+            const state = {
+                isLive: true,
+                iface: 'ALL',
+                port: 'ALL',
+                proto: 'ALL',
+                selectedNode: null,
+                totalBlocked: 0,
+                totalAllowed: 0,
+                totalSmb: 0,
+                pktPerSec: 0,
+                shieldPulse: 0,
+                histBlocked: new Array(20).fill(0),
+                histAllowed: new Array(20).fill(0),
+                histSmb: new Array(20).fill(0),
+                particles: [],
+                sparks: [],
+                ripples: [],
+                labels: [],
+            };
+
+            let secEvents = 0;
+            let secBlocked = 0;
+            let secAllowed = 0;
+            let secSmb = 0;
+
+            // =========================================================
+            // 2. SLOW KATAKANA MATRIX RAIN BACKGROUND
+            // =========================================================
+            const matrixCanvas = document.getElementById('matrixCanvas');
+            const mCtx = matrixCanvas.getContext('2d');
+            const KATAKANA = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789';
+            const MATRIX_FONT = 16;
+            let mDrops = [];
+            let mFrame = 0;
+
+            function resizeMatrix() {
+                const w = window.innerWidth;
+                const h = window.innerHeight;
+                matrixCanvas.width = w;
+                matrixCanvas.height = h;
+                const cols = Math.ceil(w / MATRIX_FONT);
+                mDrops = Array.from({ length: cols }, () => Math.random() * (h / MATRIX_FONT));
+            }
+
+            function drawMatrix() {
+                mFrame++;
+                if (mFrame % 2 !== 0) return; // slow, readable rain speed
+                const w = matrixCanvas.width;
+                const h = matrixCanvas.height;
+                mCtx.fillStyle = 'rgba(3, 7, 11, 0.14)';
+                mCtx.fillRect(0, 0, w, h);
+                mCtx.font = `${MATRIX_FONT}px "JetBrains Mono", monospace`;
+
+                for (let i = 0; i < mDrops.length; i++) {
+                    const ch = KATAKANA[Math.floor(Math.random() * KATAKANA.length)];
+                    const x = i * MATRIX_FONT;
+                    const y = mDrops[i] * MATRIX_FONT;
+                    mCtx.fillStyle = Math.random() > 0.92 ? '#00d9f5' : '#00f5a0';
+                    mCtx.fillText(ch, x, y);
+                    if (y > h && Math.random() > 0.975) {
+                        mDrops[i] = 0;
+                    }
+                    mDrops[i] += 0.55;
+                }
+            }
+
+            // =========================================================
+            // 3. FLOW CANVAS GEOMETRY & RESIZE OBSERVER
+            // =========================================================
+            const flowContainer = document.getElementById('flowContainer');
+            const flowCanvas = document.getElementById('flowCanvas');
+            const fCtx = flowCanvas.getContext('2d');
+
+            const geo = {
+                w: 800,
+                h: 460,
+                cx: 400,
+                cy: 230,
+                shieldR: 22,
+                srcPos: [],
+                dstPos: [],
+            };
+
+            function computeGeometry() {
+                const rect = flowContainer.getBoundingClientRect();
+                const dpr = window.devicePixelRatio || 1;
+                const w = Math.max(300, Math.floor(rect.width));
+                const h = Math.max(240, Math.floor(rect.height));
+
+                flowCanvas.width = Math.floor(w * dpr);
+                flowCanvas.height = Math.floor(h * dpr);
+                fCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+                geo.w = w;
+                geo.h = h;
+                geo.cx = w * 0.5;
+                geo.cy = h * 0.5;
+                geo.shieldR = 22;
+
+                const nodeW = Math.min(156, Math.max(108, w * 0.19));
+                const nodeH = Math.min(48, Math.max(34, (h - 48) / 7));
+                const padX = 14;
+                const stepY = (h - 28 - nodeH * SOURCES.length) / Math.max(1, SOURCES.length - 1);
+
+                geo.srcPos = SOURCES.map((s, i) => {
+                    const y = 14 + i * (nodeH + stepY);
+                    return { ...s, x: padX, y, w: nodeW, h: nodeH, ax: padX + nodeW, ay: y + nodeH * 0.5 };
+                });
+
+                geo.dstPos = DESTS.map((d, i) => {
+                    const x = w - padX - nodeW;
+                    const y = 14 + i * (nodeH + stepY);
+                    return { ...d, x, y, w: nodeW, h: nodeH, ax: x, ay: y + nodeH * 0.5 };
+                });
+            }
+
+            if (typeof ResizeObserver !== 'undefined') {
+                new ResizeObserver(() => computeGeometry()).observe(flowContainer);
+            }
+
+            // =========================================================
+            // 4. FIREWALL WALL PULSE & FEEDBACK
+            // =========================================================
+            const wallEl = document.getElementById('firewallWall');
+
+            function pulseShield() {
+                state.shieldPulse = 14;
+                if (wallEl) wallEl.classList.add('threat-hit');
+            }
+
+            function updateShieldPulse() {
+                if (state.shieldPulse > 0) {
+                    state.shieldPulse--;
+                    if (state.shieldPulse === 0 && wallEl) {
+                        wallEl.classList.remove('threat-hit');
+                    }
+                }
+            }
+
+            // =========================================================
+            // 5. KPI SPARKLINES & LOG INSPECTOR
+            // =========================================================
+            function drawSparkline(canvasId, data, stroke, fill) {
+                const c = document.getElementById(canvasId);
+                if (!c) return;
+                const dpr = window.devicePixelRatio || 1;
+                const w = c.clientWidth || 112;
+                const h = c.clientHeight || 40;
+                c.width = Math.floor(w * dpr);
+                c.height = Math.floor(h * dpr);
+                const ctx = c.getContext('2d');
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                ctx.clearRect(0, 0, w, h);
+
+                const max = Math.max(4, ...data);
+                const step = w / Math.max(1, data.length - 1);
+
+                ctx.beginPath();
+                data.forEach((v, i) => {
+                    const x = i * step;
+                    const y = h - 4 - (v / max) * (h - 8);
+                    if (i === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                });
+                ctx.strokeStyle = stroke;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                ctx.lineTo(w, h);
+                ctx.lineTo(0, h);
+                ctx.closePath();
+                ctx.fillStyle = fill;
+                ctx.fill();
+            }
+
+            function refreshKpis() {
+                document.getElementById('kpiBlocked').textContent = state.totalBlocked.toLocaleString();
+                document.getElementById('kpiAllowed').textContent = state.totalAllowed.toLocaleString();
+                document.getElementById('kpiSmb').textContent = state.totalSmb.toLocaleString();
+                document.getElementById('kpiBlockedRate').textContent = `+${state.histBlocked.reduce((a, b) => a + b, 0)}/min`;
+                document.getElementById('kpiAllowedRate').textContent = `+${state.histAllowed.reduce((a, b) => a + b, 0)}/min`;
+                document.getElementById('flowStats').textContent = `${state.pktPerSec} pkt/s • ${state.totalBlocked} intercepted`;
+
+                drawSparkline('sparkBlocked', state.histBlocked, '#ff2a6d', 'rgba(255,42,109,0.16)');
+                drawSparkline('sparkAllowed', state.histAllowed, '#00f5a0', 'rgba(0,245,160,0.16)');
+                drawSparkline('sparkSmb', state.histSmb, '#ffb800', 'rgba(255,184,0,0.16)');
+            }
+
+            const logList = document.getElementById('logList');
+            const logCounter = document.getElementById('logCounter');
+
+            function appendLog(ev) {
+                const time = new Date().toTimeString().slice(0, 8);
+                const row = document.createElement('div');
+                row.className = `rounded-xl px-3 py-2 border text-[11px] font-mono ${
+                    ev.blocked
+                        ? 'bg-[#ff2a6d]/10 border-[#ff2a6d]/35'
+                        : 'bg-[#00f5a0]/8 border-[#00f5a0]/25'
+                }`;
+                row.innerHTML = `
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            ev.blocked ? 'bg-[#ff2a6d]/25 text-[#ff8fb1]' : 'bg-[#00f5a0]/20 text-[#00f5a0]'
+                        }">${ev.blocked ? 'BLOCKED' : 'ALLOWED'}</span>
+                        <span class="text-slate-400 text-[10px]">${time} • ${ev.iface}</span>
+                    </div>
+                    <div class="mt-1 text-slate-200 truncate">${ev.srcSub} → ${ev.dstSub}</div>
+                    <div class="mt-0.5 text-[10px] ${ev.blocked ? 'text-[#ff6b98]' : 'text-[#7dd3c8]'}">
+                        ${ev.port}/${ev.proto} • ${ev.reason}
+                    </div>
+                `;
+                logList.prepend(row);
+                while (logList.children.length > MAX_LOGS) {
+                    logList.removeChild(logList.lastChild);
+                }
+                logCounter.textContent = `${logList.children.length} / ${MAX_LOGS}`;
+            }
+
+            // =========================================================
+            // 6. PACKET SPAWNER & ATTACK SPIKE
+            // =========================================================
+            function spawnPacket(forceBlock = false) {
+                if (!state.isLive && !forceBlock) return;
+
+                const srcIdx = Math.floor(Math.random() * SOURCES.length);
+                const dstIdx = Math.floor(Math.random() * DESTS.length);
+                const src = SOURCES[srcIdx];
+                const dst = DESTS[dstIdx];
+
+                const blocked = forceBlock || Math.random() < 0.34;
+                const threat = THREAT_TAGS[Math.floor(Math.random() * THREAT_TAGS.length)];
+                const port = blocked ? threat.port : [443, 53, 445, 22][Math.floor(Math.random() * 4)];
+                const proto = blocked ? threat.proto : port === 53 ? 'UDP' : 'TCP';
+
+                if (state.iface !== 'ALL' && src.iface !== state.iface) return;
+                if (state.port !== 'ALL' && String(port) !== state.port) return;
+                if (state.proto !== 'ALL' && proto !== state.proto) return;
+                if (state.selectedNode && state.selectedNode !== src.id && state.selectedNode !== dst.id) return;
+
+                secEvents++;
+                if (blocked) {
+                    state.totalBlocked++;
+                    secBlocked++;
+                } else {
+                    state.totalAllowed++;
+                    secAllowed++;
+                }
+                if (port === 445) {
+                    state.totalSmb++;
+                    secSmb++;
+                }
+
+                state.particles.push({
+                    srcIdx,
+                    dstIdx,
+                    t: 0,
+                    speed: forceBlock ? 0.011 + Math.random() * 0.005 : 0.007 + Math.random() * 0.004,
+                    blocked,
+                    dropping: false,
+                    dropTag: threat.tag,
+                    trail: [],
+                });
+
+                appendLog({
+                    blocked,
+                    iface: src.iface,
+                    srcSub: src.sub,
+                    dstSub: dst.sub,
+                    port,
+                    proto,
+                    reason: blocked ? threat.reason : 'Policy Allowed',
+                });
+            }
+
+            function triggerAttackSpike() {
+                for (let i = 0; i < 12; i++) {
+                    setTimeout(() => spawnPacket(true), i * 95);
+                }
+            }
+
+            // =========================================================
+            // 7. FLOW RENDERER (NO STATIC LINES, FREE-FLOATING ORBS + GRAVITY DROP)
+            // =========================================================
+            function cubic(t, p0, p1, p2, p3) {
+                const u = 1 - t;
+                return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+            }
+
+            function roundedBox(ctx, x, y, w, h, r) {
+                ctx.beginPath();
+                ctx.moveTo(x + r, y);
+                ctx.arcTo(x + w, y, x + w, y + h, r);
+                ctx.arcTo(x + w, y + h, x, y + h, r);
+                ctx.arcTo(x, y + h, x, y, r);
+                ctx.arcTo(x, y, x + w, y, r);
+                ctx.closePath();
+            }
+
+            function renderFlow() {
+                const ctx = fCtx;
+                const { w, h, cx, cy, shieldR } = geo;
+                ctx.clearRect(0, 0, w, h);
+
+                // Subtle vertical firewall barrier shimmer (no static node-to-node lines)
+                const barrierX = cx - shieldR + 2;
+                ctx.save();
+                const barGrad = ctx.createLinearGradient(barrierX, 18, barrierX, h - 18);
+                barGrad.addColorStop(0, 'rgba(0, 245, 160, 0)');
+                barGrad.addColorStop(0.5, 'rgba(0, 245, 160, 0.14)');
+                barGrad.addColorStop(1, 'rgba(0, 245, 160, 0)');
+                ctx.strokeStyle = barGrad;
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([4, 6]);
+                ctx.beginPath();
+                ctx.moveTo(barrierX, 24);
+                ctx.lineTo(barrierX, h - 24);
+                ctx.stroke();
+                ctx.restore();
+
+                // Subtle radar rings behind central Panda Shield
+                ctx.save();
+                [shieldR + 28, shieldR + 74, shieldR + 124].forEach((rad) => {
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+                    ctx.strokeStyle = 'rgba(0, 245, 160, 0.05)';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                });
+                ctx.restore();
+
+                // Threat impact ripples on shield
+                for (let i = state.ripples.length - 1; i >= 0; i--) {
+                    const rp = state.ripples[i];
+                    rp.r += 2.2;
+                    rp.alpha -= 0.035;
+                    if (rp.alpha <= 0) {
+                        state.ripples.splice(i, 1);
+                        continue;
+                    }
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, rp.r, 0, Math.PI * 2);
+                    ctx.strokeStyle = `rgba(255, 42, 109, ${rp.alpha})`;
+                    ctx.lineWidth = 2.2;
+                    ctx.stroke();
+                }
+
+                // Free-floating glowing orbs: allowed pass right through; blocked hit & drop with gravity
+                for (let i = state.particles.length - 1; i >= 0; i--) {
+                    const p = state.particles[i];
+                    const src = geo.srcPos[p.srcIdx];
+                    const dst = geo.dstPos[p.dstIdx];
+                    if (!src || !dst) {
+                        state.particles.splice(i, 1);
+                        continue;
+                    }
+
+                    // PHASE 2 FOR BLOCKED PACKETS: Falling downward along the firewall face
+                    if (p.dropping) {
+                        if (state.isLive) {
+                            p.vy += 0.22; // gravity acceleration
+                            p.vx *= 0.96; // lose horizontal momentum
+                            p.x += p.vx;
+                            p.y += p.vy;
+                            p.alpha -= 0.014;
+                            p.trail.push({ x: p.x, y: p.y });
+                            if (p.trail.length > 9) p.trail.shift();
+                        }
+
+                        if (p.y > h + 16 || p.alpha <= 0) {
+                            state.particles.splice(i, 1);
+                            continue;
+                        }
+
+                        if (p.trail.length > 1) {
+                            ctx.beginPath();
+                            ctx.moveTo(p.trail[0].x, p.trail[0].y);
+                            for (let k = 1; k < p.trail.length; k++) {
+                                ctx.lineTo(p.trail[k].x, p.trail[k].y);
+                            }
+                            ctx.strokeStyle = `rgba(255, 42, 109, ${0.55 * p.alpha})`;
+                            ctx.lineWidth = 2.6;
+                            ctx.stroke();
+                        }
+
+                        ctx.beginPath();
+                        ctx.arc(p.x, p.y, 4.0, 0, Math.PI * 2);
+                        ctx.fillStyle = `rgba(255, 42, 109, ${p.alpha})`;
+                        ctx.fill();
+                        continue;
+                    }
+
+                    // PHASE 1: Traveling freely from left node toward shield (and onward if allowed)
+                    if (state.isLive) p.t += p.speed;
+
+                    let x, y;
+                    if (p.t <= 0.5) {
+                        const lt = p.t * 2;
+                        const cpL = (src.ax + barrierX) * 0.5;
+                        x = cubic(lt, src.ax, cpL, cpL, barrierX + 4);
+                        y = cubic(lt, src.ay, src.ay, cy, cy);
+                    } else {
+                        const lt = (p.t - 0.5) * 2;
+                        const cpR = ((cx + shieldR) + dst.ax) * 0.5;
+                        x = cubic(lt, cx + shieldR - 6, cpR, cpR, dst.ax);
+                        y = cubic(lt, cy, cy, dst.ay, dst.ay);
+                    }
+
+                    // Intercept blocked packets at the firewall barrier -> switch to gravity drop!
+                    if (p.blocked && p.t >= 0.49) {
+                        p.dropping = true;
+                        p.x = x;
+                        p.y = y + (Math.random() - 0.5) * 18;
+                        p.vx = -(0.6 + Math.random() * 1.4); // slight deflection outward/left
+                        p.vy = -0.8 + Math.random() * 1.2;   // small impact bounce before falling down
+                        p.alpha = 1;
+                        p.trail = [{ x: p.x, y: p.y }];
+
+                        pulseShield();
+                        state.ripples.push({ r: shieldR - 2, alpha: 0.85 });
+
+                        // Tiny falling embers/sparks
+                        for (let s = 0; s < 10; s++) {
+                            const angle = Math.PI * 0.45 + Math.random() * Math.PI * 0.9;
+                            const spd = 1.2 + Math.random() * 2.8;
+                            state.sparks.push({
+                                x: p.x,
+                                y: p.y,
+                                vx: Math.cos(angle) * spd,
+                                vy: Math.sin(angle) * spd,
+                                life: 1,
+                                size: 1.4 + Math.random() * 1.8,
+                            });
+                        }
+
+                        // Clamped floating pill label
+                        if (state.labels.length < 5) {
+                            state.labels.push({
+                                x: p.x - 42,
+                                y: p.y - 12,
+                                vy: -0.55,
+                                alpha: 1,
+                                text: p.dropTag,
+                            });
+                        }
+                        continue;
+                    }
+
+                    if (p.t >= 1) {
+                        state.particles.splice(i, 1);
+                        continue;
+                    }
+
+                    p.trail.push({ x, y });
+                    if (p.trail.length > 8) p.trail.shift();
+
+                    // Short fading motion trail
+                    if (p.trail.length > 1) {
+                        ctx.beginPath();
+                        ctx.moveTo(p.trail[0].x, p.trail[0].y);
+                        for (let k = 1; k < p.trail.length; k++) {
+                            ctx.lineTo(p.trail[k].x, p.trail[k].y);
+                        }
+                        ctx.strokeStyle = p.blocked
+                            ? 'rgba(255, 42, 109, 0.5)'
+                            : 'rgba(0, 245, 160, 0.5)';
+                        ctx.lineWidth = p.blocked ? 3 : 2.4;
+                        ctx.stroke();
+                    }
+
+                    // Glowing orb
+                    ctx.beginPath();
+                    ctx.arc(x, y, p.blocked ? 4.2 : 3.6, 0, Math.PI * 2);
+                    ctx.fillStyle = p.blocked ? '#ff2a6d' : '#00f5a0';
+                    ctx.fill();
+                }
+
+                // Falling explosion sparks with subtle gravity
+                for (let i = state.sparks.length - 1; i >= 0; i--) {
+                    const sp = state.sparks[i];
+                    if (state.isLive) {
+                        sp.vy += 0.14; // gravity on embers
+                        sp.x += sp.vx;
+                        sp.y += sp.vy;
+                        sp.vx *= 0.97;
+                        sp.life -= 0.03;
+                    }
+                    if (sp.life <= 0) {
+                        state.sparks.splice(i, 1);
+                        continue;
+                    }
+                    ctx.beginPath();
+                    ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+                    ctx.fillStyle = `rgba(255, 42, 109, ${sp.life})`;
+                    ctx.fill();
+                }
+
+                // Floating pill labels clamped strictly inside the canvas
+                for (let i = state.labels.length - 1; i >= 0; i--) {
+                    const lb = state.labels[i];
+                    if (state.isLive) {
+                        lb.y += lb.vy;
+                        lb.alpha -= 0.018;
+                    }
+                    if (lb.alpha <= 0) {
+                        state.labels.splice(i, 1);
+                        continue;
+                    }
+                    ctx.save();
+                    ctx.font = '700 9.5px "JetBrains Mono", monospace';
+                    const tw = ctx.measureText(lb.text).width + 14;
+                    const bx = Math.max(8, Math.min(w - tw - 8, lb.x - tw * 0.5));
+                    const by = Math.max(10, Math.min(h - 24, lb.y - 9));
+
+                    roundedBox(ctx, bx, by, tw, 18, 9);
+                    ctx.fillStyle = `rgba(255, 42, 109, ${0.28 * lb.alpha})`;
+                    ctx.strokeStyle = `rgba(255, 42, 109, ${0.85 * lb.alpha})`;
+                    ctx.lineWidth = 1;
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.fillStyle = `rgba(255, 224, 234, ${lb.alpha})`;
+                    ctx.textAlign = 'left';
+                    ctx.fillText(lb.text, bx + 7, by + 12);
+                    ctx.restore();
+                }
+
+                // Draw Source & Destination Node Cards
+                const drawNode = (n, isSelected) => {
+                    roundedBox(ctx, n.x, n.y, n.w, n.h, 10);
+                    ctx.fillStyle = isSelected ? 'rgba(0, 217, 245, 0.16)' : 'rgba(6, 12, 18, 0.84)';
+                    ctx.strokeStyle = isSelected ? '#00d9f5' : 'rgba(0, 245, 160, 0.25)';
+                    ctx.lineWidth = isSelected ? 1.8 : 1;
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#f1faf8';
+                    ctx.font = '600 10.5px "Inter", sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(n.label, n.x + 10, n.y + n.h * 0.42, n.w - 20);
+
+                    ctx.fillStyle = '#7dd3c8';
+                    ctx.font = '500 9px "JetBrains Mono", monospace';
+                    ctx.fillText(n.sub, n.x + 10, n.y + n.h * 0.78, n.w - 20);
+                };
+
+                geo.srcPos.forEach((n) => drawNode(n, state.selectedNode === n.id));
+                geo.dstPos.forEach((n) => drawNode(n, state.selectedNode === n.id));
+            }
+
+            // Click nodes to filter traffic
+            flowCanvas.addEventListener('click', (e) => {
+                const rect = flowCanvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                const hit = [...geo.srcPos, ...geo.dstPos].find(
+                    (n) => x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h
+                );
+                state.selectedNode = hit ? (state.selectedNode === hit.id ? null : hit.id) : null;
+
+                const badge = document.getElementById('nodeFilterBadge');
+                if (state.selectedNode) {
+                    badge.textContent = `Node: ${hit.label} ×`;
+                    badge.classList.remove('hidden');
+                } else {
+                    badge.classList.add('hidden');
+                }
+            });
+
+            document.getElementById('nodeFilterBadge').addEventListener('click', () => {
+                state.selectedNode = null;
+                document.getElementById('nodeFilterBadge').classList.add('hidden');
+            });
+
+            // =========================================================
+            // 8. UI CONTROLS
+            // =========================================================
+            document.querySelectorAll('.iface-pill').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    state.iface = btn.dataset.iface;
+                    document.querySelectorAll('.iface-pill').forEach((b) => {
+                        const active = b.dataset.iface === state.iface;
+                        b.className = `iface-pill px-2.5 py-1 rounded-lg text-[11px] transition ${
+                            active
+                                ? 'font-semibold bg-[#00f5a0]/20 text-[#00f5a0] border border-[#00f5a0]/45'
+                                : 'font-medium text-slate-300 border border-transparent hover:text-white'
+                        }`;
+                    });
+                });
+            });
+
+            document.getElementById('portFilter').addEventListener('change', (e) => {
+                state.port = e.target.value;
+            });
+
+            document.getElementById('protoFilter').addEventListener('change', (e) => {
+                state.proto = e.target.value;
+            });
+
+            document.getElementById('liveToggleBtn').addEventListener('click', () => {
+                state.isLive = !state.isLive;
+                document.getElementById('liveText').textContent = state.isLive ? 'LIVE' : 'PAUSED';
+                document.getElementById('liveDot').classList.toggle('animate-pulse', state.isLive);
+            });
+
+            document.getElementById('spikeBtn').addEventListener('click', triggerAttackSpike);
+
+            window.addEventListener('resize', () => {
+                resizeMatrix();
+                computeGeometry();
+            });
+
+            // =========================================================
+            // 9. BOOTSTRAP & OPTIONAL WEBSOCKET STREAM
+            // =========================================================
+            let wsConnected = false;
+
+            function handleIncomingEvent(ev) {
+                if (!state.isLive) return;
+
+                const srcIdx = Math.max(0, SOURCES.findIndex((s) => s.iface === ev.iface));
+                const dstIdx = Math.floor(Math.random() * DESTS.length);
+                const src = SOURCES[srcIdx];
+                const dst = DESTS[dstIdx];
+                const blocked = Boolean(ev.blocked);
+                const port = Number(ev.port || 443);
+                const proto = String(ev.proto || 'TCP').toUpperCase();
+
+                if (state.iface !== 'ALL' && src.iface !== state.iface) return;
+                if (state.port !== 'ALL' && String(port) !== state.port) return;
+                if (state.proto !== 'ALL' && proto !== state.proto) return;
+                if (state.selectedNode && state.selectedNode !== src.id && state.selectedNode !== dst.id) return;
+
+                secEvents++;
+                if (blocked) {
+                    state.totalBlocked++;
+                    secBlocked++;
+                } else {
+                    state.totalAllowed++;
+                    secAllowed++;
+                }
+                if (port === 445) {
+                    state.totalSmb++;
+                    secSmb++;
+                }
+
+                state.particles.push({
+                    srcIdx,
+                    dstIdx,
+                    t: 0,
+                    speed: 0.008 + Math.random() * 0.004,
+                    blocked,
+                    dropping: false,
+                    dropTag: blocked ? `DROP: ${port}/${proto}` : '',
+                    trail: [],
+                });
+
+                appendLog({
+                    blocked,
+                    iface: ev.iface || src.iface,
+                    srcSub: ev.src_ip || src.sub,
+                    dstSub: ev.dst_ip || dst.sub,
+                    port,
+                    proto,
+                    reason: ev.reason || (blocked ? 'Blocked' : 'Allowed'),
+                });
+            }
+
+            function connectWebSocket() {
+                const statusEl = document.getElementById('telemetryStatus');
+                try {
+                    const ws = new WebSocket('ws://localhost:8000/ws');
+                    ws.onopen = () => {
+                        wsConnected = true;
+                        if (statusEl) {
+                            statusEl.textContent = 'Telemetry: Live WebSocket (localhost:8000/ws • Syslog :5514) • Mode: Inline Shield';
+                        }
+                    };
+                    ws.onmessage = (msg) => {
+                        try {
+                            const data = JSON.parse(msg.data);
+                            handleIncomingEvent(data);
+                        } catch (_) {}
+                    };
+                    ws.onclose = () => {
+                        wsConnected = false;
+                        if (statusEl) {
+                            statusEl.textContent = 'Telemetry: Local Simulator (ws://localhost:8000/ws offline) • Mode: Inline Shield';
+                        }
+                    };
+                } catch (_) {
+                    wsConnected = false;
+                }
+            }
+
+            window.addEventListener('load', () => {
+                resizeMatrix();
+                computeGeometry();
+                connectWebSocket();
+
+                setInterval(() => {
+                    if (!wsConnected) spawnPacket(false);
+                }, 380);
+
+                setInterval(() => {
+                    state.pktPerSec = secEvents;
+                    state.histBlocked.push(secBlocked);
+                    state.histAllowed.push(secAllowed);
+                    state.histSmb.push(secSmb);
+                    state.histBlocked.shift();
+                    state.histAllowed.shift();
+                    state.histSmb.shift();
+                    secEvents = secBlocked = secAllowed = secSmb = 0;
+                    refreshKpis();
+                }, 1000);
+
+                function tick() {
+                    drawMatrix();
+                    updateShieldPulse();
+                    renderFlow();
+                    requestAnimationFrame(tick);
+                }
+                requestAnimationFrame(tick);
+            });
+        })();
+    </script>
+</body>
+</html>
