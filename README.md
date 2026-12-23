@@ -1,6 +1,6 @@
 # 🇩🇪 🛡️ PandaGuard – Live Network & Firewall Traffic Visualizer
 
-**🏴󠁧󠁢󠁥󠁮󠁧󠁿 English version:** [README.en.md](README.en.md)
+**🇬🇧 English version:** [README.en.md](README.en.md)
 
 PandaGuard ist ein leichtgewichtiges Echtzeit-Dashboard zur Visualisierung von Netzwerkverkehr und blockierten Firewall-Events. Eingehende Syslog-Nachrichten werden über UDP empfangen, per WebSocket an das Frontend gestreamt und auf einem HTML5-Canvas als lebendiger Live-Flow dargestellt.
 
