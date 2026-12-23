@@ -1,6 +1,6 @@
-# 🛡️ PandaGuard – Live Network & Firewall Traffic Visualizer
+# 🇩🇪 🛡️ PandaGuard – Live Network & Firewall Traffic Visualizer
 
-**English version:** [README.en.md](README.en.md)
+**🏴󠁧󠁢󠁥󠁮󠁧󠁿 English version:** [README.en.md](README.en.md)
 
 PandaGuard ist ein leichtgewichtiges Echtzeit-Dashboard zur Visualisierung von Netzwerkverkehr und blockierten Firewall-Events. Eingehende Syslog-Nachrichten werden über UDP empfangen, per WebSocket an das Frontend gestreamt und auf einem HTML5-Canvas als lebendiger Live-Flow dargestellt.
 
@@ -31,7 +31,7 @@ Das Projekt entstand als praxisnahes Homelab- und Lernprojekt, um Netzwerk-Event
 
 ### 1. Repository klonen
 ```bash
-git clone [https://github.com/letscrypt-ozhn/pandaguard.git](https://github.com/letscrypt-ozhn/pandaguard.git)
+git clone https://github.com/letscrypt-ozhn/pandaguard.git
 cd pandaguard
 ```
 
@@ -64,15 +64,3 @@ python -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.s
 ```
 
 Für **echten Homelab-Traffic** kannst du in deinem Router oder deiner Firewall (z. B. OPNsense, pfSense, UniFi) unter **Remote Syslog** die IP-Adresse deines PCs und **UDP Port `5514`** eintragen.
-
----
-
-## ⚙️ Demo-Modus umschalten
-
-In der `server.py` lässt sich der Demo-Generator über das entsprechende Flag ausschalten (`False`), wenn du ausschliesslich echte eingehende UDP-Syslogs anzeigen möchtest.
-
----
-
-## 📄 Lizenz
-
-Dieses Projekt steht unter der **MIT-Lizenz** – frei nutzbar für eigene Tests, Homelabs und Anpassungen.
